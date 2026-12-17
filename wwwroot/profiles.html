@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14161a">
+<title>Мої профілі — Вакансії</title>
+<link rel="stylesheet" href="/common.css">
+<!-- The user's search profiles and account. ?edit=ID opens a profile (the owner can open anyone's). -->
+</head>
+<body>
+<header>
+  <a href="/">← Вакансії</a><h1 class="grow">Мої профілі</h1>
+  <span class="muted" id="who"></span><button id="logout">Вийти</button>
+</header>
+<main>
+  <section id="listView">
+    <p class="muted" id="limit"></p>
+    <div id="list"></div>
+    <button class="main" id="create">+ Новий профіль</button>
+
+    <h2>Акаунт</h2>
+    <div class="panel">
+      <label class="field"><span>Логін</span><input type="text" id="accLogin" maxlength="30" autocapitalize="none" spellcheck="false"></label>
+      <label class="field" id="aboutField"><span>Про мене (для оцінки ШІ)</span>
+        <textarea id="about" maxlength="4000" placeholder="Наприклад: працюю кухарем 3 роки, хочу змінити професію"></textarea>
+        <span class="muted">Додається до всіх твоїх профілів. Якщо змінити, вакансії оцінюються наново.</span></label>
+      <label class="field" id="currentField"><span>Поточний пароль (лише щоб змінити)</span><input type="password" id="current" autocomplete="current-password" maxlength="200"></label>
+      <label class="field"><span>Новий пароль</span><input type="password" id="newPassword" autocomplete="new-password" maxlength="200"></label>
+      <p class="error" id="accError" role="alert" hidden></p><p class="ok-text" id="accOk" hidden>Збережено.</p>
+      <button id="accSave">Зберегти акаунт</button>
+    </div>
+  </section>
+
+  <section id="editView" hidden>
+    <h2 id="editTitle"></h2>
+    <label class="field"><span>Назва</span><input type="text" id="title" maxlength="100" placeholder="Наприклад: Дизайнер, віддалено"></label>
+    <div class="row">
+      <label class="chk"><input type="radio" name="mode" value="simple" checked> Проста форма</label>
+      <label class="chk"><input type="radio" name="mode" value="advanced"> Розширена</label>
+    </div>
+
+    <div class="panel" id="simple">
+      <label class="field"><span>Напрям</span><select id="direction"></select></label>
+      <label class="field"><span>Слова для пошуку, через кому</span><input type="text" id="keywords" placeholder="Наприклад: дизайнер, UI"><span class="muted" id="wordsHint"></span></label>
+      <div class="field-title">Де шукати</div>
+      <label class="chk"><input type="radio" name="where" value="remote" checked> Віддалено</label>
+      <label class="chk"><input type="radio" name="where" value="city"> У місті</label>
+      <label class="chk"><input type="radio" name="where" value="both"> І так, і так</label>
+      <label class="field" id="citiesField"><span>Міста, через кому</span><input type="text" id="cities" placeholder="Київ, Ірпінь"></label>
+      <p><label class="chk"><input type="checkbox" id="noExperience"> Без досвіду</label>
+         <label class="chk"><input type="checkbox" id="reservation"> Тільки з бронюванням</label></p>
+      <div class="field-title">Сайти</div>
+      <label class="chk"><input type="checkbox" class="src" value="robota" checked> robota.ua</label>
+      <label class="chk"><input type="checkbox" class="src" value="dou" checked> DOU</label>
+      <label class="chk" id="djinniBox"><input type="checkbox" class="src" value="djinni" checked> Djinni</label>
+    </div>
+    <div class="panel" id="advanced" hidden>
+      <p class="muted">Усі налаштування сайтів у форматі JSON. Якщо зберегти тут, проста форма для цього профілю скинеться.</p>
+      <textarea id="config" rows="18" spellcheck="false" style="font-family: ui-monospace, Consolas, monospace; font-size: 13px"></textarea>
+    </div>
+
+    <label class="field"><span>Що підходить, а що ні</span>
+      <textarea id="rules" maxlength="4000" placeholder="Наприклад: підходить графічний дизайн для ігор. Не підходить: продажі, стажування без оплати"></textarea>
+      <span class="muted" id="aiHint"></span></label>
+
+    <div id="preview"></div>
+    <p class="error" id="error" role="alert" hidden></p>
+    <div class="row">
+      <button class="main" id="save">Зберегти</button><button id="check">Перевірити, що знайдеться</button><button id="cancel">Скасувати</button>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const SRC = { robota: 'robota.ua', dou: 'DOU', djinni: 'Djinni', work: 'work.ua' };
+let data = null, account = null, editing = null, pollTimer = null;
+
+async function api(url, method = 'GET', body) {
+  const r = await fetch(url, { method, cache: 'no-store', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) });
+  if (r.status === 401) { location.href = '/login'; throw new Error('Треба увійти.'); }
+  const json = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(json.error ?? (r.status === 403 ? 'Немає доступу.' : 'Не вдалося. Спробуй ще раз.'));
+  return json;
+}
+const show = (id, text) => { $(id).textContent = text ?? ''; $(id).hidden = !text; };
+const time = s => new Date(s).toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' });
+
+function scanText(p) {
+  const s = p.scan;
+  if (!p.enabled || !s) return '';
+  if (s.state === 'running') return 'шукаю зараз…';
+  if (s.state === 'waiting') return new Date(s.notBefore) > new Date() ? `пошук почнеться о ${time(s.notBefore)}` : 'пошук ось-ось почнеться…';
+  return s.error ? `останній пошук о ${time(s.finishedAt)}: ${s.error}` : '';
+}
+
+async function load() {
+  data = await api('/api/profiles');
+  const on = data.profiles.filter(p => p.enabled).length;
+  $('limit').textContent = data.limit == null ? '' : `Увімкнено ${on} з ${data.limit} дозволених. Пошук іде 4 рази на день і одразу після змін.`;
+  $('list').innerHTML = data.profiles.map(p => `
+    <div class="panel" data-id="${esc(p.id)}">
+      <div class="row"><strong class="grow">${esc(p.title)}</strong>
+        ${p.enabled ? '<span class="badge ok">увімкнено</span>' : '<span class="badge">вимкнено</span>'}
+        ${p.judged ? '<span class="badge">оцінює ШІ</span>' : ''}</div>
+      <p class="muted">${esc(scanText(p))}</p>
+      <div class="row">
+        ${p.enabled ? `<a href="/?p=${encodeURIComponent(p.id)}">Вакансії</a>` : ''}
+        <button data-do="edit">Змінити</button>
+        ${p.enabled ? '<button data-do="scan">Шукати зараз</button>' : ''}
+        <button data-do="toggle">${p.enabled ? 'Вимкнути' : 'Увімкнути'}</button>
+        <button data-do="delete" class="danger">Видалити</button>
+      </div>
+      <p class="error" hidden></p>
+    </div>`).join('') || '<p class="muted">Профілів ще немає. Створи перший: що шукаєш і де.</p>';
+  clearTimeout(pollTimer);
+  if (data.profiles.some(p => p.enabled && p.scan && p.scan.state !== 'done') && editing === null)
+    pollTimer = setTimeout(() => load().catch(() => {}), 5000);
+}
+
+$('list').addEventListener('click', async e => {
+  const act = e.target.dataset?.do, box = e.target.closest('[data-id]');
+  if (!act) return;
+  const p = data.profiles.find(x => x.id === box.dataset.id);
+  if (act === 'edit') return openEditor(p);
+  if (act === 'delete' && !confirm(`Видалити профіль «${p.title}»? Його список вакансій та оцінки ШІ зникнуть назавжди.`)) return;
+  e.target.disabled = true;
+  try {
+    const url = '/api/profiles/' + encodeURIComponent(p.id);
+    if (act === 'delete') await api(url, 'DELETE');
+    if (act === 'toggle') await api(url + '/enabled', 'POST', { enabled: !p.enabled });
+    if (act === 'scan') await api(url + '/scan', 'POST', {});
+    await load();
+  } catch (err) {
+    e.target.disabled = false;
+    const line = box.querySelector('.error'); line.textContent = err.message; line.hidden = false;
+  }
+});
+
+// ---- editor
+
+const radio = name => document.querySelector(`input[name=${name}]:checked`).value;
+const setRadio = (name, value) => { document.querySelector(`input[name=${name}][value=${value}]`).checked = true; };
+const list = id => $(id).value.split(',').map(s => s.trim()).filter(Boolean);
+
+function openEditor(p) {
+  editing = p ?? {};
+  clearTimeout(pollTimer);
+  $('listView').hidden = true; $('editView').hidden = false;
+  $('editTitle').textContent = p ? 'Змінити профіль' + (p.ownerLogin && p.ownerLogin !== account.login ? ` (${p.ownerLogin})` : '') : 'Новий профіль';
+  $('title').value = p?.title ?? '';
+  $('rules').value = p?.rules ?? '';
+  const f = p?.form ?? {};
+  $('direction').value = f.direction ?? 'other';
+  $('keywords').value = (f.keywords ?? []).join(', ');
+  setRadio('where', f.where ?? 'remote');
+  $('cities').value = (f.cities ?? []).join(', ');
+  $('noExperience').checked = !!f.noExperience; $('reservation').checked = !!f.reservation;
+  document.querySelectorAll('.src').forEach(c => c.checked = (f.sources ?? ['robota', 'dou', 'djinni']).includes(c.value));
+  const config = { ...(p?.config ?? { sources: ['robota', 'dou'], remote: true, report: true, robota: { keywords: ['…'] }, dou: { searches: ['…'] } }) };
+  for (const k of ['id', 'title', 'enabled']) delete config[k];
+  $('config').value = JSON.stringify(config, null, 2);
+  setRadio('mode', p && !p.form ? 'advanced' : 'simple');
+  $('preview').innerHTML = ''; show('error');
+  sync();
+  scrollTo(0, 0);
+}
+
+function sync() {
+  const adv = radio('mode') === 'advanced';
+  $('simple').hidden = adv; $('advanced').hidden = !adv;
+  $('citiesField').hidden = radio('where') === 'remote';
+  const d = data.directions.find(x => x.id === $('direction').value);
+  $('wordsHint').textContent = d?.words.length
+    ? `Можна лишити порожнім: тоді шукаємо весь напрям. Якщо додати слова, вони звузять пошук. Не більше ${data.maxKeywords}.`
+    : `Обов'язково хоча б одне, не більше ${data.maxKeywords}.`;
+  $('djinniBox').hidden = !d?.djinni;
+  $('aiHint').textContent = data.aiEnabled
+    ? 'За цим текстом ШІ оцінює вакансії. Порожньо = без оцінки. Якщо змінити, вакансії оцінюються наново.'
+    : 'Оцінку ШІ для тебе поки не ввімкнено. Текст збережеться на майбутнє.';
+}
+$('editView').addEventListener('change', sync);
+
+function request() {
+  const body = { title: $('title').value.trim(), rules: $('rules').value };
+  if (radio('mode') === 'advanced') {
+    try { body.config = JSON.parse($('config').value); } catch { throw new Error('Розширені налаштування: помилка у форматі JSON.'); }
+  } else {
+    const d = data.directions.find(x => x.id === $('direction').value);
+    body.form = {
+      direction: $('direction').value, keywords: list('keywords'), where: radio('where'),
+      cities: radio('where') === 'remote' ? [] : list('cities'), noExperience: $('noExperience').checked, reservation: $('reservation').checked,
+      sources: [...document.querySelectorAll('.src')].filter(c => c.checked && (c.value !== 'djinni' || d?.djinni)).map(c => c.value),
+    };
+  }
+  return body;
+}
+
+async function busy(button, text, work) {
+  const label = button.textContent;
+  show('error'); button.disabled = true; button.textContent = text;
+  try { await work(); } catch (e) { show('error', e.message); }
+  button.disabled = false; button.textContent = label;
+}
+
+$('check').onclick = () => busy($('check'), 'Шукаю… до хвилини', async () => {
+  const r = await api('/api/profiles/preview', 'POST', request());
+  $('preview').innerHTML = `<div class="panel"><div class="field-title">Зараз знайдеться</div>${r.sources.map(s => `
+    <p><strong>${esc(SRC[s.source] ?? s.source)}: ${s.error ? esc(s.error) : s.count}</strong><br>
+    <span class="muted">${s.titles.map(esc).join(' · ')}</span></p>`).join('')}</div>`;
+});
+
+$('save').onclick = () => busy($('save'), 'Зберігаю…', async () => {
+  const body = request();
+  if (editing.id) await api('/api/profiles/' + encodeURIComponent(editing.id), 'PUT', body);
+  else await api('/api/profiles', 'POST', body);
+  await closeEditor();
+});
+
+async function closeEditor() {
+  editing = null;
+  $('editView').hidden = true; $('listView').hidden = false;
+  history.replaceState(null, '', '/profiles');
+  await load();
+}
+$('cancel').onclick = closeEditor;
+$('create').onclick = () => openEditor(null);
+
+// ---- account
+
+$('accSave').onclick = async () => {
+  show('accError'); $('accOk').hidden = true;
+  const body = {};
+  if ($('accLogin').value.trim() !== account.login) body.login = $('accLogin').value.trim();
+  if ($('about').value.trim() !== account.about) body.about = $('about').value;
+  if ($('newPassword').value) { body.newPassword = $('newPassword').value; body.currentPassword = $('current').value; }
+  try {
+    await api('/api/account', 'POST', body);
+    $('newPassword').value = $('current').value = '';
+    await loadAccount();
+    $('accOk').hidden = false;
+  } catch (e) { show('accError', e.message); }
+};
+async function loadAccount() {
+  account = await api('/api/account');
+  $('who').textContent = account.login; $('accLogin').value = account.login; $('about').value = account.about;
+  $('currentField').hidden = !account.hasPassword;
+}
+$('logout').onclick = async () => { await api('/api/logout', 'POST', {}); location.href = '/login'; };
+
+(async () => {
+  try {
+    await loadAccount();
+    await load();
+    $('direction').innerHTML = data.directions.map(d => `<option value="${esc(d.id)}">${esc(d.label)}</option>`).join('');
+    const id = new URLSearchParams(location.search).get('edit');
+    if (id) openEditor(data.profiles.find(p => p.id === id) ?? await api('/api/profiles/' + encodeURIComponent(id)));
+  } catch (e) { $('list').innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+})();
+</script>
+</body>
+</html>

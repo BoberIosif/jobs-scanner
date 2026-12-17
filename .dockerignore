@@ -1,0 +1,15 @@
+bin/
+obj/
+cv/
+*.json
+!profiles.json
+*.tmp
+*.backup.json
+Dockerfile
+compose.yaml
+.env
+ui-links.txt
+tests/
+docs/
+logs/
+backups/

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14161a">
+<title>Люди — Вакансії</title>
+<link rel="stylesheet" href="/common.css">
+<!-- The owner's page: registration link, people and their limits, complaints about vacancies -->
+<style>
+  .prof { padding: 8px 0; border-top: 1px solid #2a2e36; }
+  .prof > .row { margin-top: 4px; }
+  .limits label { display: flex; align-items: center; gap: 6px; }
+</style>
+</head>
+<body>
+<header><a href="/">← Вакансії</a><h1 class="grow">Люди</h1></header>
+<main>
+  <p class="error" id="error" role="alert" hidden></p>
+
+  <h2>Скарги <span class="badge" id="reportCount"></span></h2>
+  <div id="reports"></div>
+
+  <h2>Посилання для реєстрації</h2>
+  <div class="panel" id="register"></div>
+
+  <h2>Акаунти</h2>
+  <div id="users"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Links come from job sites: only web addresses go into an href
+const webLink = u => esc(/^https?:\/\//i.test(u ?? '') ? u : '#');
+const when = s => new Date(s).toLocaleString('uk-UA', { dateStyle: 'short', timeStyle: 'short' });
+let data = null;
+
+async function api(url, method = 'GET', body) {
+  const r = await fetch(url, { method, cache: 'no-store', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) });
+  if (r.status === 401) { location.href = '/login'; throw new Error('Треба увійти.'); }
+  const json = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(json.error ?? 'Не вдалося. Спробуй ще раз.');
+  return json;
+}
+// Runs an action, reloads the page data, shows a failure at the top
+async function act(work, reload = true) {
+  $('error').hidden = true;
+  try { await work(); if (reload) await load(); }
+  catch (e) { $('error').textContent = e.message; $('error').hidden = false; scrollTo(0, 0); }
+}
+
+function render() {
+  const reason = Object.fromEntries(data.reasons.map(r => [r.id, r.label]));
+  $('reportCount').textContent = data.reports.length;
+  $('reports').innerHTML = data.reports.map(r => `
+    <div class="panel" data-report="${r.id}">
+      <div class="row"><span class="badge warn">${esc(reason[r.reason])}</span><strong class="grow">${esc(r.title)}</strong></div>
+      <p class="muted">${esc([r.company, 'від ' + r.login, when(r.createdAt)].filter(Boolean).join(' · ')) }</p>
+      ${r.note ? `<p>${esc(r.note)}</p>` : ''}
+      <div class="row"><a href="${webLink(r.url)}" target="_blank" rel="noopener">Оголошення</a>
+        <a href="/?p=${encodeURIComponent(r.profileId)}&q=${encodeURIComponent(r.title)}">Картка в списку</a>
+        <button data-do="resolve">Вирішено</button></div>
+    </div>`).join('') || '<p class="muted">Скарг немає.</p>';
+
+  $('register').innerHTML = data.registerToken
+    ? `<p>Одне посилання для всіх. Хто його має, може створити акаунт.</p>
+       <code class="link">${esc(location.origin + '/join#' + data.registerToken)}</code>
+       <div class="row" style="margin-top:8px"><button data-copy="${esc(location.origin + '/join#' + data.registerToken)}">Копіювати</button>
+       <button data-reg="1">Замінити на нове</button><button data-reg="0" class="danger">Вимкнути реєстрацію</button></div>`
+    : `<p>Реєстрацію вимкнено.</p><button class="main" data-reg="1">Створити посилання</button>`;
+
+  $('users').innerHTML = data.users.map(u => `
+    <div class="panel" data-user="${u.id}">
+      <div class="row"><strong class="grow">${esc(u.login)}</strong>
+        ${u.isOwner ? '<span class="badge ok">власник</span>' : ''}${u.disabled ? '<span class="badge bad">вимкнено</span>' : ''}
+        ${!u.isOwner && u.profiles.some(p => p.paused) && !u.disabled ? '<span class="badge warn">пауза: давно не заходив</span>' : ''}</div>
+      ${u.isOwner ? '' : `<p class="muted">Створено ${when(u.createdAt)} · останній візит ${when(u.lastVisitAt)}</p>`}
+      ${u.profiles.map(p => `
+        <div class="prof"><a href="/?p=${encodeURIComponent(p.id)}">${esc(p.title)}</a>
+        <div class="row">${p.enabled ? '' : '<span class="badge">вимкнено</span>'}
+          <span class="muted grow">запитів за скан: ${p.requests}</span>
+          <a href="/profiles?edit=${encodeURIComponent(p.id)}">змінити</a>
+          <select data-transfer="${esc(p.id)}" style="width:auto" aria-label="Передати профіль"><option value="">передати…</option>
+            ${data.users.filter(x => x.id !== u.id).map(x => `<option value="${x.id}">${esc(x.login)}</option>`).join('')}</select></div></div>`).join('')}
+      ${u.isOwner ? '' : `
+        <div class="row limits" style="margin-top:10px">
+          <label>Профілів: <input type="number" data-f="profileLimit" min="0" max="50" value="${u.profileLimit ?? 2}"></label>
+          <label class="chk"><input type="checkbox" data-f="aiEnabled" ${u.aiEnabled ? 'checked' : ''}> ШІ</label>
+          <label>оцінок на день: <input type="number" data-f="aiDailyLimit" min="0" max="1000" value="${u.aiDailyLimit}"></label>
+          <label class="chk"><input type="checkbox" data-f="disabled" ${u.disabled ? 'checked' : ''}> Вимкнути акаунт</label>
+        </div>
+        <div class="row" style="margin-top:8px"><button data-do="save">Зберегти</button><button data-do="reset">Посилання для нового пароля</button></div>
+        <div data-link></div>`}
+    </div>`).join('');
+}
+
+document.addEventListener('click', e => {
+  const b = e.target;
+  if (b.dataset?.copy) { navigator.clipboard?.writeText(b.dataset.copy); b.textContent = 'Скопійовано'; }
+  if (b.dataset?.reg) {
+    const on = b.dataset.reg === '1';
+    if (data.registerToken && !confirm(on ? 'Старе посилання перестане діяти. Замінити?' : 'Нові люди не зможуть зареєструватися. Вимкнути?')) return;
+    act(() => api('/api/admin/register-link', 'POST', { on }));
+  }
+  const report = b.closest('[data-report]'), user = b.closest('[data-user]');
+  if (b.dataset?.do === 'resolve') act(() => api(`/api/admin/reports/${report.dataset.report}/resolve`, 'POST', {}));
+  if (b.dataset?.do === 'save') {
+    const f = n => user.querySelector(`[data-f=${n}]`);
+    act(() => api('/api/admin/people/' + user.dataset.user, 'POST', {
+      profileLimit: +f('profileLimit').value, aiEnabled: f('aiEnabled').checked, aiDailyLimit: +f('aiDailyLimit').value, disabled: f('disabled').checked }));
+  }
+  if (b.dataset?.do === 'reset') act(async () => {
+    const { token } = await api(`/api/admin/people/${user.dataset.user}/reset-link`, 'POST', {});
+    const link = location.origin + '/reset#' + token;
+    user.querySelector('[data-link]').innerHTML = `<p class="muted">Діє 24 години, один раз. Надішли людині:</p><code class="link">${esc(link)}</code>
+      <button data-copy="${esc(link)}" style="margin-top:8px">Копіювати</button>`;
+  }, false);
+});
+document.addEventListener('change', e => {
+  const id = e.target.dataset?.transfer;
+  if (!id || !e.target.value) return;
+  const to = e.target.selectedOptions[0].textContent;
+  if (!confirm(`Передати профіль людині «${to}» разом із позначками на його вакансіях?`)) { e.target.value = ''; return; }
+  act(() => api(`/api/profiles/${encodeURIComponent(id)}/owner`, 'POST', { userId: +e.target.value }));
+});
+
+async function load() { data = await api('/api/admin/people'); render(); }
+act(() => Promise.resolve());
+</script>
+</body>
+</html>

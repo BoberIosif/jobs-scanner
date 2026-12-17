@@ -1,0 +1,32 @@
+# Build output
+bin/
+obj/
+
+# Secrets — UI link keys (never commit)
+.env
+ui-links.txt
+
+# Runtime data — the live copy is on the server (/opt/apps/jobs-scanner)
+status.json
+seen.json
+last-scan.json
+*.tmp
+*.backup.json
+logs/
+backups/
+
+# Personal CVs
+cv/
+
+# Editors / OS
+.vs/
+.vscode/
+*.user
+Thumbs.db
+
+# Private: the owner's operations notes and agent instructions (server address, paths, personal context)
+CLAUDE.md
+server/README.md
+docs/redesign-plan.md
+docs/daily-jobs-scan.SKILL*.md
+tools/local.json

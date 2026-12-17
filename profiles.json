@@ -1,0 +1,175 @@
+{
+  "profiles": [
+    {
+      "id": "dotnet-all",
+      "title": "C#/.NET — усі рівні (віддалено або Київ)",
+      "sources": [
+        "robota",
+        "work",
+        "dou",
+        "djinni"
+      ],
+      "remote": false,
+      "alsoRemote": true,
+      "reservation": false,
+      "cityWhitelist": [
+        "Київ"
+      ],
+      "robota": {
+        "keywords": [
+          ".NET",
+          "C#"
+        ],
+        "itRubric": true,
+        "regionId": "1"
+      },
+      "dou": {
+        "categories": [
+          ".NET"
+        ]
+      },
+      "djinni": {
+        "primaryKeywords": [
+          ".NET"
+        ]
+      },
+      "work": {
+        "keywords": "c# .net",
+        "regions": [
+          "kyiv"
+        ]
+      }
+    },
+    {
+      "id": "ai",
+      "title": "AI / LLM — будь-які мови (віддалено або Київ)",
+      "sources": [
+        "robota",
+        "dou",
+        "djinni"
+      ],
+      "remote": false,
+      "alsoRemote": true,
+      "reservation": false,
+      "cityWhitelist": [
+        "Київ"
+      ],
+      "robota": {
+        "keywords": [
+          "AI",
+          "LLM"
+        ],
+        "itRubric": true,
+        "regionId": "1"
+      },
+      "dou": {
+        "search": "AI"
+      },
+      "djinni": {
+        "primaryKeywords": [
+          "ML AI"
+        ]
+      }
+    },
+    {
+      "id": "embedded",
+      "title": "Embedded / C/C++ — усі рівні (віддалено або Київ)",
+      "sources": [
+        "robota",
+        "dou",
+        "djinni"
+      ],
+      "remote": false,
+      "alsoRemote": true,
+      "reservation": false,
+      "cityWhitelist": [
+        "Київ"
+      ],
+      "robota": {
+        "keywords": [
+          "Embedded",
+          "C++"
+        ],
+        "itRubric": true,
+        "regionId": "1"
+      },
+      "dou": {
+        "categories": [
+          "C++",
+          "Embedded"
+        ]
+      },
+      "djinni": {
+        "primaryKeywords": [
+          "C++",
+          "Embedded"
+        ]
+      }
+    },
+    {
+      "id": "support-remote",
+      "enabled": false,
+      "title": "Віддалено: підтримка, адміністрування, онлайн-магазин (лише UI, без ШІ)",
+      "sources": [
+        "robota",
+        "dou",
+        "djinni"
+      ],
+      "remote": true,
+      "reservation": false,
+      "report": false,
+      "uiHiddenTags": [
+        "calls",
+        "callcenter",
+        "accounting",
+        "scam",
+        "english",
+        "offline"
+      ],
+      "tags": [
+        "*"
+      ],
+      "robota": {
+        "rubricIds": [
+          "11",
+          "17",
+          "5",
+          "30",
+          "13",
+          "18",
+          "6",
+          "14",
+          "3",
+          "31",
+          "16"
+        ],
+        "pages": 2,
+        "keywordQueries": [
+          "Instagram",
+          "інстаграм",
+          "інтернет-магазин",
+          "обробки замовлень",
+          "чат"
+        ]
+      },
+      "dou": {
+        "categories": [
+          "Assistant",
+          "Office Manager",
+          "Support",
+          "HR",
+          "Finance",
+          "Project Manager"
+        ]
+      },
+      "djinni": {
+        "primaryKeywords": [
+          "Support",
+          "HR",
+          "Finances",
+          "Project Manager"
+        ]
+      }
+    }
+  ]
+}

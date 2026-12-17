@@ -1,0 +1,597 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14161a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Вакансії</title>
+<!--
+  Review UI over the DB (one page for desktop and phone). API:
+    GET  /api/meta                          profiles (+ counts), tags, last scan, readOnly
+    GET  /api/vacancies?profile=ID&marked=1 vacancies of one profile, each with its site listings
+    POST /api/status {id, status|null}      POST /api/report {id, profile, reason, note}
+    POST /api/merge {from, into}            POST /api/split {postingId}        (the owner only)
+-->
+<style>
+  [hidden] { display: none !important; }
+  :root {
+    --bg: #14161a; --panel: #1c1f25; --panel2: #23272f; --line: #2a2e36; --text: #e6e6e6; --muted: #8b919c;
+    --yellow: #e0b341; --cyan: #56b6c2;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, "Segoe UI", sans-serif; }
+  a { color: inherit; }
+  button, select, input[type=search] {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+    padding: 5px 10px; font: inherit; cursor: pointer;
+  }
+  input[type=search] { cursor: text; min-width: 0; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line);
+           padding: 8px 16px; padding-top: max(8px, env(safe-area-inset-top)); }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .row + .row, details > .row { margin-top: 8px; }
+  h1 { font-size: 16px; margin: 0; font-weight: 650; }
+  .meta { color: var(--muted); font-size: 12px; }
+  .grow { flex: 1; }
+  .tabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin-top: 8px; }
+  .tabs button { white-space: nowrap; }
+  .tabs button.active { background: #2f3540; border-color: #4a5160; }
+  .count { color: var(--muted); font-size: 12px; margin-left: 4px; }
+  details.filters > summary { list-style: none; cursor: pointer; color: var(--muted); font-size: 13px; margin-top: 8px; }
+  details.filters > summary::-webkit-details-marker { display: none; }
+  details.filters[open] > summary { color: var(--text); }
+  label.chk { display: inline-flex; gap: 4px; align-items: center; color: var(--muted); cursor: pointer; }
+  .rowlabel { color: var(--muted); font-size: 12px; min-width: 56px; }
+  .tchip { border-radius: 14px; padding: 3px 10px; font-size: 12.5px; }
+  .tchip small { color: var(--muted); margin-left: 3px; }
+  .tchip.k-bad { color: #f0a0a0; } .tchip.k-good { color: #9be29f; }
+  .tchip.m-only { background: #1d3a24; border-color: #2e7d32; color: #c8f0ca; }
+  .tchip.m-hide { background: #3d1f1f; border-color: #8a2e2e; color: #f3b9b9; text-decoration: line-through; }
+  .tchip.on { background: #2f3a48; border-color: #4f6a85; }
+  .banner { background: #3c2246; border: 1px solid #6b3d7a; border-radius: 8px; padding: 8px 12px; margin: 8px 16px 0; }
+  /* Layouts (switch in the header): list = one card per row across the whole width;
+     columns = cards side by side, at least 560px wide and at most 3 per row; table = one compact line per vacancy */
+  main { padding: 8px 16px 60px; }
+  main.l-list .vac { margin-bottom: 7px; }
+  main.l-grid { display: grid; gap: 7px; align-items: start;
+                grid-template-columns: repeat(auto-fill, minmax(min(100%, max(560px, calc((100% - 14px) / 3))), 1fr)); }
+  main.l-grid > .empty { grid-column: 1 / -1; }
+  main.l-table { overflow-x: auto; }
+  .seg { display: inline-flex; }
+  .seg button { border-radius: 0; padding: 4px 9px; }
+  .seg button:first-child { border-radius: 6px 0 0 6px; }
+  .seg button:last-child { border-radius: 0 6px 6px 0; }
+  .seg button + button { border-left: none; }
+  .seg button.on { background: #2f3540; border-color: #4a5160; }
+  table.vt { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .vt th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; padding: 4px 8px; border-bottom: 1px solid var(--line);
+           position: sticky; top: 0; background: var(--bg); }
+  .vt td { padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .vt tr.applied td { opacity: .55; } .vt tr.hidden td { opacity: .45; }
+  .vt tr.star td:first-child { box-shadow: inset 3px 0 0 #7a6320; }
+  .vt tr.pick td { background: #2c1f33; }
+  .vt tr:hover td { background: #1a1d22; }
+  .vt .c-title { min-width: 260px; }
+  .vt .c-title a { font-weight: 600; text-decoration: none; }
+  .vt .c-title a:hover { text-decoration: underline; }
+  .vt .c-sal { white-space: nowrap; color: #f0d27a; }
+  .vt .c-date { white-space: nowrap; color: var(--muted); }
+  .vt .c-muted { color: var(--muted); }
+  .vt .sites { margin-top: 0; flex-wrap: nowrap; }
+  .vt .acts { flex-wrap: nowrap; }
+  .vt .acts button { padding: 2px 7px; font-size: 12px; white-space: nowrap; }
+  .vt td.tools-cell { padding: 0 8px 8px; }
+  .vac { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 9px 11px; border: 1px solid var(--line); min-width: 0;
+         border-radius: 8px; background: var(--panel); }
+  .vac.applied { opacity: .55; border-color: #2e5c31; }
+  .vac.hidden { opacity: .45; }
+  .vac.star { border-color: #7a6320; }
+  .vac.gone { border-style: dashed; }
+  .vac.pick { outline: 2px solid #c678dd; }
+  .t { font-weight: 600; }
+  .t a { text-decoration: none; }
+  .t a:hover { text-decoration: underline; }
+  .d { color: var(--muted); font-size: 12.5px; }
+  .sites { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+  .site { font-size: 12px; padding: 1px 8px; border-radius: 10px; background: #23303a; color: #9fd3dc; text-decoration: none; border: 1px solid #2d4450; }
+  .site.off { opacity: .5; text-decoration: line-through; }
+  .badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; margin-right: 5px; vertical-align: 1px; font-weight: 500; }
+  .b-new { background: #1f4d23; color: #9be29f; }
+  .b-chg { background: #20384d; color: #9cc8f0; }
+  .b-star { color: var(--yellow); background: none; padding: 0; }
+  .b-sal { background: #3d3414; color: #f0d27a; font-weight: 600; font-size: 12px; margin-left: 6px; }
+  .b-res { background: #143a3d; color: #7fd8de; }
+  .b-bad { background: #3d1f1f; color: #f0a0a0; } .b-good { background: #1d3a24; color: #9be29f; } .b-info { background: #2a2f38; color: #b8bec9; }
+  .b-check { background: #4a3d12; color: #f0d27a; } .b-drop { background: #3a2a2a; color: #c99; } .b-unj { background: #2a2f38; color: #b8bec9; }
+  .b-gone { background: #333; color: #aaa; }
+  body.readonly .acts, body.readonly .tools { display: none; }
+  .navlink { color: #9fd3dc; text-decoration: none; padding: 4px 6px; }
+  .navlink:hover { text-decoration: underline; }
+  .guest { font-size: 12px; color: #f0d27a; background: #3d3414; border-radius: 6px; padding: 2px 8px; }
+  .acts { display: flex; gap: 6px; align-items: start; }
+  .acts button { padding: 4px 8px; font-size: 12.5px; }
+  .acts .on-applied { background: #1f4d23; border-color: #2e7d32; }
+  .acts .on-star { background: #4a3d12; border-color: #8a6f1a; }
+  .acts .on-hidden { background: #4a1f1f; border-color: #8a2e2e; }
+  .tools { grid-column: 1 / -1; border-top: 1px dashed var(--line); padding-top: 6px; font-size: 12.5px; }
+  .tools .p { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 2px 0; }
+  .tools button { padding: 2px 8px; font-size: 12px; }
+  .empty { color: var(--muted); padding: 30px 0; text-align: center; }
+  .toast { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+           background: #2f3540; border: 1px solid #4a5160; border-radius: 10px; padding: 8px 12px; display: flex; gap: 12px;
+           align-items: center; z-index: 9; box-shadow: 0 6px 24px #0008; }
+  .toast span { white-space: nowrap; }
+  @media (max-width: 760px) {
+    header { padding: 8px 12px; }
+    /* Open filters would cover the whole phone screen if the header stayed pinned */
+    header:has(details[open]) { position: static; }
+    main { padding: 8px 10px 80px; }
+    .vac { grid-template-columns: 1fr; }
+    .acts { justify-content: flex-end; }
+    .acts button { padding: 7px 12px; font-size: 14px; }
+    input[type=search] { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <h1>Вакансії</h1>
+    <span class="meta grow" id="scanned"></span>
+    <span class="guest" id="guest" hidden></span>
+    <a class="navlink" id="navProfiles" href="/profiles" hidden>Профілі</a>
+    <a class="navlink" id="navPeople" href="/people" hidden>Люди</a>
+    <span class="seg" id="layout" title="Вигляд списку">
+      <button data-l="list" title="Список: картка на всю ширину">☰ список</button><button data-l="grid" title="Картки в колонках (до 3)">▦ колонки</button><button data-l="table" title="Таблиця: рядок на вакансію">▤ таблиця</button>
+    </span>
+    <button id="reload" title="Перечитати">↻</button>
+  </div>
+  <div class="tabs" id="profiles"></div>
+  <div class="row" id="othersRow" hidden><select id="others" aria-label="Профілі інших людей"></select></div>
+  <details class="filters" id="filters">
+    <summary>Фільтри <span id="fsum"></span></summary>
+    <div class="row">
+      <select id="view">
+        <option value="active">Активні</option>
+        <option value="star">★ Обрані</option>
+        <option value="applied">✓ Відгукнувся</option>
+        <option value="hidden">✕ Сховані</option>
+        <option value="all">Усі</option>
+      </select>
+      <select id="verdict" title="Вердикт ШІ (лише профілі зі звіту)">
+        <option value="relevant">ШІ: релевантні + не оцінені</option>
+        <option value="all">ШІ: усі</option>
+        <option value="drop">ШІ: відфільтровані</option>
+      </select>
+      <select id="source"><option value="">Усі сайти</option></select>
+      <select id="reservation" title="Тег бронювання">
+        <option value="">бронювання: усі</option>
+        <option value="yes">з бронюванням</option>
+        <option value="no">без бронювання</option>
+      </select>
+      <select id="sort">
+        <option value="relevance">за релевантністю</option>
+        <option value="date">за датою</option>
+        <option value="salary">за ЗП ↓</option>
+      </select>
+      <label class="chk"><input type="checkbox" id="onlyNew"> тільки нові</label>
+      <label class="chk"><input type="checkbox" id="onlyChanged"> змінились</label>
+      <label class="chk"><input type="checkbox" id="onlySalary"> з ЗП</label>
+      <input type="search" id="q" placeholder="пошук: назва / компанія / місто">
+    </div>
+    <div class="row" id="tagRow" title="Клік: усі → ✓ тільки з тегом → ✕ ховати"></div>
+    <div class="row" id="rubRow"></div>
+  </details>
+</header>
+<div class="banner" id="mergeBanner" hidden></div>
+<main id="list"></main>
+<div class="toast" id="toast" hidden><span id="toastText"></span><button id="undo">Скасувати</button></div>
+
+<script>
+const SRC_ORDER = { dou: 0, djinni: 1, robota: 2, work: 3 };
+const SRC_NAME = { dou: 'DOU', djinni: 'Djinni', robota: 'robota.ua', work: 'work.ua' };
+const TAG_MODES = ['', 'only', 'hide'];
+// Rough conversion to USD, only to order different currencies when sorting by salary
+const TO_USD = { USD: 1, EUR: 1.1, UAH: 1 / 42 };
+const DEFAULTS = { profile: null, layout: 'list', view: 'active', verdict: 'relevant', source: '', reservation: '', sort: 'relevance',
+                   onlyNew: false, onlyChanged: false, onlySalary: false, q: '', tagModes: {}, rubrics: {} };
+const FILTER_KEYS = ['view', 'verdict', 'source', 'reservation', 'onlyNew', 'onlyChanged', 'onlySalary', 'q'];
+
+let meta = { profiles: [], tags: [], readOnly: true };
+let lastScan = null;     // of the current profile
+let items = [];          // vacancies of the current profile
+let mergeFrom = null;    // vacancy picked as "merge this one into…"
+let viewOnly = true;      // guest, or the owner looking at another person's profile
+let state = loadState();
+
+function loadState() { try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('ui-state-v2') || '{}') }; } catch { return { ...DEFAULTS }; } }
+function saveState() { try { localStorage.setItem('ui-state-v2', JSON.stringify(state)); } catch {} }
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Links come from job sites: only web addresses go into an href
+const webLink = u => esc(/^https?:\/\//i.test(u ?? '') ? u : '#');
+const fmtDate = s => s ? new Date(s).toLocaleDateString('uk-UA') : '';
+const profile = () => meta.profiles.find(p => p.id === state.profile);
+const tagDef = id => meta.tags.find(t => t.id === id);
+const hasSalary = v => v.salaryMin != null || v.salaryMax != null;
+const salaryKey = v => hasSalary(v) ? (v.salaryMax ?? v.salaryMin) * (TO_USD[v.salaryCurrency] ?? 0) : -1;
+
+function fmtSalary(v) {
+  if (!hasSalary(v)) return v.salary || '';
+  const n = x => Number(x).toLocaleString('uk-UA');
+  const cur = v.salaryCurrency;
+  const wrap = s => cur === 'USD' ? '$' + s : cur === 'EUR' ? '€' + s : s + ' грн';
+  if (v.salaryMin != null && v.salaryMax != null)
+    return v.salaryMin === v.salaryMax ? wrap(n(v.salaryMin))
+      : cur === 'UAH' ? `${n(v.salaryMin)}–${n(v.salaryMax)} грн` : `${wrap(n(v.salaryMin))}–${n(v.salaryMax)}`;
+  return v.salaryMin != null ? 'від ' + wrap(n(v.salaryMin)) : 'до ' + wrap(n(v.salaryMax));
+}
+
+function tagModes() {
+  if (!state.tagModes[state.profile])
+    state.tagModes[state.profile] = Object.fromEntries((profile()?.uiHiddenTags ?? []).map(t => [t, 'hide']));
+  return state.tagModes[state.profile];
+}
+const selRubrics = () => state.rubrics[state.profile] ?? [];
+
+async function api(url, body) {
+  const r = await fetch(url, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' });
+  if (r.status === 401) { location.href = '/login'; throw new Error('Треба увійти'); }
+  if (!r.ok) {
+    const text = await r.text();
+    let message = `${r.status} ${text}`;
+    try { message = JSON.parse(text).error ?? message; } catch {}
+    throw new Error(message);
+  }
+  return r.json();
+}
+
+async function loadMeta() {
+  meta = await api('/api/meta');
+  document.getElementById('navProfiles').hidden = meta.readOnly;
+  document.getElementById('navProfiles').textContent = meta.noPassword ? 'Профілі · задай пароль' : 'Профілі';
+  document.getElementById('navPeople').hidden = !meta.isAdmin;
+  document.getElementById('navPeople').textContent = meta.openReports ? `Люди · скарг: ${meta.openReports}` : 'Люди';
+  const urlP = new URLSearchParams(location.search).get('p');
+  if (urlP && meta.profiles.some(p => p.id === urlP)) state.profile = urlP;
+  if (!meta.profiles.some(p => p.id === state.profile)) state.profile = (meta.profiles.find(p => p.mine) ?? meta.profiles[0])?.id ?? null;
+}
+
+async function loadProfile() {
+  if (!state.profile) { items = []; viewOnly = true; return; }
+  const d = await api(`/api/vacancies?profile=${encodeURIComponent(state.profile)}&marked=1`);
+  items = d.vacancies;
+  lastScan = d.lastScan;
+  viewOnly = d.readOnly;
+}
+
+async function refresh() {
+  try { await loadMeta(); await loadProfile(); }
+  catch (e) { document.getElementById('list').innerHTML = `<div class="empty">Помилка: ${esc(e.message)}</div>`; return; }
+  render();
+}
+
+// The whole filter chain; ignoreSource is used for the per-site counters
+function applyFilters({ ignoreSource = false } = {}) {
+  let r = items;
+  switch (state.view) {
+    case 'active': r = r.filter(v => v.active && !['applied', 'hidden'].includes(v.status)); break;
+    case 'all': break;
+    default: r = r.filter(v => v.status === state.view);
+  }
+  if (profile()?.judged && state.view === 'active') {
+    if (state.verdict === 'relevant') r = r.filter(v => v.verdict !== 'drop' || v.status === 'star');
+    if (state.verdict === 'drop') r = r.filter(v => v.verdict === 'drop');
+  }
+  if (state.source && !ignoreSource) r = r.filter(v => v.postings.some(p => p.source === state.source && p.active));
+  if (state.onlyNew) r = r.filter(v => v.isNew);
+  if (state.onlyChanged) r = r.filter(v => v.changed);
+  if (state.onlySalary) r = r.filter(hasSalary);
+  if (state.reservation === 'yes') r = r.filter(v => v.reservation === true);
+  if (state.reservation === 'no') r = r.filter(v => v.reservation !== true);
+  const m = tagModes();
+  const hideT = Object.keys(m).filter(t => m[t] === 'hide'), onlyT = Object.keys(m).filter(t => m[t] === 'only');
+  if (hideT.length) r = r.filter(v => !v.tags.some(t => hideT.includes(t)));
+  if (onlyT.length) r = r.filter(v => v.tags.some(t => onlyT.includes(t)));
+  const rub = selRubrics();
+  if (rub.length) r = r.filter(v => v.rubrics.some(x => rub.includes(x)));
+  if (state.q) {
+    const q = state.q.toLowerCase();
+    r = r.filter(v => [v.title, v.company, ...v.locations].join(' ').toLowerCase().includes(q));
+  }
+  return r;
+}
+
+function sortItems(r) {
+  const date = v => new Date(v.published || v.firstSeen || 0);
+  const rel = v => [v.status === 'star' ? 0 : 1, v.isNew ? 0 : 1, v.verdict === 'keep' ? 0 : v.verdict == null ? 1 : v.verdict === 'check' ? 2 : 3, v.priority ?? 9];
+  return r.sort((a, b) => {
+    if (state.sort === 'salary') return salaryKey(b) - salaryKey(a) || date(b) - date(a);
+    if (state.sort === 'relevance') {
+      const ka = rel(a), kb = rel(b);
+      for (let i = 0; i < ka.length; i++) if (ka[i] !== kb[i]) return ka[i] - kb[i];
+    }
+    return date(b) - date(a);
+  });
+}
+
+function render() {
+  saveState();
+  document.getElementById('scanned').textContent = lastScan ? 'скан: ' + new Date(lastScan).toLocaleString('uk-UA') : 'скану ще не було';
+  document.body.classList.toggle('readonly', viewOnly);
+  const guest = document.getElementById('guest');
+  guest.hidden = !viewOnly || !profile();
+  guest.textContent = meta.readOnly ? '👁 гостьовий перегляд: без позначок і кнопок' : `👁 профіль людини ${profile()?.ownerLogin ?? ''}: тільки перегляд`;
+  if (meta.readOnly) guest.title = 'Щоб ставити позначки, увійди: /login';
+  const tabs = document.getElementById('profiles');
+  const others = meta.isAdmin ? meta.profiles.filter(p => !p.mine) : [];
+  document.getElementById('othersRow').hidden = others.length === 0;
+  document.getElementById('others').innerHTML = '<option value="">Профілі інших людей…</option>' + others.map(p =>
+    `<option value="${esc(p.id)}"${p.id === state.profile ? ' selected' : ''}>${esc(p.ownerLogin)}: ${esc(p.title)} (${p.active})</option>`).join('');
+  tabs.innerHTML = meta.profiles.filter(p => !others.includes(p)).map(p =>
+    `<button class="${p.id === state.profile ? 'active' : ''}" data-p="${esc(p.id)}" title="${esc(p.title)}">${esc(p.title.split(' — ')[0])}<span class="count">${p.active}${p.new ? ' · ' + p.new + ' нов.' : ''}</span></button>`).join('');
+  document.getElementById('verdict').hidden = !profile()?.judged;
+
+  renderChips();
+  renderSourceOptions();
+  const changedFilters = FILTER_KEYS.filter(k => state[k] !== DEFAULTS[k]).length + (selRubrics().length ? 1 : 0);
+  document.getElementById('fsum').textContent = changedFilters ? `(${changedFilters})` : '';
+
+  const banner = document.getElementById('mergeBanner');
+  banner.hidden = !mergeFrom;
+  if (mergeFrom) banner.innerHTML = `Оберіть вакансію, в яку влити «${esc(mergeFrom.title)}» — кнопка «⇢ сюди». <button id="mergeCancel">Скасувати</button>`;
+
+  for (const b of document.querySelectorAll('#layout [data-l]')) b.classList.toggle('on', b.dataset.l === state.layout);
+  const r = sortItems(applyFilters());
+  const list = document.getElementById('list');
+  list.className = 'l-' + state.layout;
+  list.innerHTML = r.length ? '' : `<div class="empty">${
+    !profile() ? (meta.readOnly ? 'Нічого немає' : 'Профілів ще немає. <a href="/profiles">Створити перший</a>')
+    : profile().searching ? 'Шукаю вакансії, це займе хвилину-дві. Натисни ↻'
+    : 'Нічого немає'}</div>`;
+  if (!r.length) return;
+  if (state.layout === 'table') { list.appendChild(table(r)); return; }
+  const frag = document.createDocumentFragment();
+  for (const v of r) frag.appendChild(card(v));
+  list.appendChild(frag);
+}
+
+// Pieces shared by the card and the table row
+function sitesHtml(v) {
+  const bySource = {};
+  for (const p of v.postings) (bySource[p.source] ??= []).push(p);
+  return Object.entries(bySource).sort((a, b) => (SRC_ORDER[a[0]] ?? 9) - (SRC_ORDER[b[0]] ?? 9)).map(([s, ps]) => {
+    const act = ps.filter(p => p.active), first = act[0] ?? ps[0];
+    return `<a class="site${act.length ? '' : ' off'}" href="${webLink(first.url)}" target="_blank" rel="noopener" title="${esc(ps.map(p => p.location).filter(Boolean).join('; '))}">${esc(SRC_NAME[s] ?? s)}${ps.length > 1 ? ' ×' + ps.length : ''}</a>`;
+  }).join('');
+}
+
+const locsText = v => v.locations.length > 3 ? v.locations.slice(0, 3).join('; ') + ` (+${v.locations.length - 3})` : v.locations.join('; ');
+
+function badgesHtml(v, { withVerdict = true } = {}) {
+  return `${v.status === 'star' ? '<span class="badge b-star">★</span>' : ''}
+    ${v.isNew ? '<span class="badge b-new">NEW</span>' : ''}
+    ${v.changed ? `<span class="badge b-chg" title="Текст оголошення змінився ${fmtDate(v.changed)}">змінилась</span>` : ''}
+    ${v.active ? '' : '<span class="badge b-gone">зникла з фідів</span>'}
+    ${withVerdict ? verdictBadge(v) : ''}
+    ${v.reservation === true ? '<span class="badge b-res">бронювання</span>' : ''}
+    ${v.tags.map(t => { const d = tagDef(t); return d ? `<span class="badge b-${esc(d.kind)}">${esc(d.label)}</span>` : ''; }).join('')}`;
+}
+
+function actsHtml(v) {
+  return `${mergeFrom && mergeFrom.id !== v.id ? '<button data-act="mergeInto">⇢ сюди</button>' : ''}
+      <button class="${v.status === 'applied' ? 'on-applied' : ''}" data-s="applied" title="Відгукнувся">✓ Відгук</button>
+      <button class="${v.status === 'star' ? 'on-star' : ''}" data-s="star" title="Обране">★</button>
+      <button class="${v.status === 'hidden' ? 'on-hidden' : ''}" data-s="hidden" title="Сховати (не цікаво)">✕</button>
+      <button data-act="tools" title="Оголошення, поскаржитись">⋯</button>`;
+}
+
+// Wires the action buttons inside `root`; `toolsBox` is filled by «⋯», `toolsWrap` is what gets shown / hidden
+function bindActs(root, v, toolsBox, toolsWrap) {
+  root.querySelectorAll('[data-s]').forEach(b => b.onclick = () => setStatus(v, v.status === b.dataset.s ? null : b.dataset.s));
+  root.querySelector('[data-act=tools]').onclick = () => toggleTools(toolsBox, v, toolsWrap);
+  root.querySelector('[data-act=mergeInto]')?.addEventListener('click', () => merge(mergeFrom, v));
+}
+
+function table(r) {
+  const judged = profile()?.judged;
+  const t = document.createElement('table');
+  t.className = 'vt';
+  t.innerHTML = `<thead><tr><th>Вакансія</th><th>Компанія</th><th>Місто</th><th>ЗП</th><th>Сайти</th><th>Дата</th>${judged ? '<th>ШІ</th>' : ''}<th></th></tr></thead>`;
+  const body = document.createElement('tbody');
+  for (const v of r) {
+    const tr = document.createElement('tr');
+    tr.className = (v.status ?? '') + (mergeFrom?.id === v.id ? ' pick' : '');
+    const why = esc(v.verdictReason ?? '');
+    tr.innerHTML = `
+      <td class="c-title">${badgesHtml(v, { withVerdict: false })}<a href="${webLink(v.postings[0].url)}" target="_blank" rel="noopener">${esc(v.title)}</a></td>
+      <td>${esc(v.company)}</td>
+      <td class="c-muted">${esc(locsText(v))}</td>
+      <td class="c-sal">${esc(fmtSalary(v))}</td>
+      <td><div class="sites">${sitesHtml(v)}</div></td>
+      <td class="c-date">${fmtDate(v.published || v.firstSeen)}</td>
+      ${judged ? `<td title="${why}">${verdictBadge(v) || (v.verdict === 'keep' ? `<span class="c-muted">${why}</span>` : '')}</td>` : ''}
+      <td><div class="acts">${actsHtml(v)}</div></td>`;
+    const toolsRow = document.createElement('tr');
+    toolsRow.hidden = true;
+    toolsRow.innerHTML = `<td class="tools-cell" colspan="${judged ? 8 : 7}"><div class="tools"></div></td>`;
+    bindActs(tr, v, toolsRow.querySelector('.tools'), toolsRow);
+    body.append(tr, toolsRow);
+  }
+  t.appendChild(body);
+  return t;
+}
+
+function verdictBadge(v) {
+  if (!profile()?.judged) return '';
+  const why = esc(v.verdictReason ?? '') + (v.verdictMethod === 'title-cache' ? ' (кеш за назвою)' : '');
+  if (v.verdict == null) return '<span class="badge b-unj" title="ШІ ще не оцінював">не оцінено</span>';
+  if (v.verdict === 'check') return `<span class="badge b-check" title="${why}">перевірити вимоги</span>`;
+  if (v.verdict === 'drop') return `<span class="badge b-drop" title="${why}">ШІ: не підходить</span>`;
+  return '';
+}
+
+function card(v) {
+  const el = document.createElement('div');
+  el.className = 'vac' + (v.status ? ' ' + v.status : '') + (v.active ? '' : ' gone') + (mergeFrom?.id === v.id ? ' pick' : '');
+  const sal = fmtSalary(v);
+  const details = [v.company, locsText(v), v.rubrics[0]].filter(Boolean).map(esc).join(' · ');
+  el.innerHTML = `
+    <div>
+      <div class="t">
+        ${badgesHtml(v)}
+        <a href="${webLink(v.postings[0].url)}" target="_blank" rel="noopener">${esc(v.title)}</a>
+        ${sal ? `<span class="badge b-sal">${esc(sal)}</span>` : ''}
+      </div>
+      <div class="d">${details}${details ? ' · ' : ''}${fmtDate(v.published || v.firstSeen)}${v.statusAt ? ' · позначено ' + fmtDate(v.statusAt) : ''}</div>
+      <div class="sites">${sitesHtml(v)}</div>
+    </div>
+    <div class="acts">${actsHtml(v)}</div>
+    <div class="tools" hidden></div>`;
+  const box = el.querySelector('.tools');
+  bindActs(el, v, box, box);
+  return el;
+}
+
+function toggleTools(box, v, wrap) {
+  wrap.hidden = !wrap.hidden;
+  if (wrap.hidden) return;
+  box.innerHTML = v.postings.map(p => `
+    <div class="p">
+      <a class="site${p.active ? '' : ' off'}" href="${webLink(p.url)}" target="_blank" rel="noopener">${esc(SRC_NAME[p.source] ?? p.source)}</a>
+      <span>${esc(p.title)}</span><span class="d">${esc([p.location, p.salary, fmtDate(p.published || p.firstSeen)].filter(Boolean).join(' · '))}</span>
+      ${meta.isAdmin && v.postings.length > 1 ? `<button data-split="${p.id}" title="Це інша вакансія — винести окремо">відокремити</button>` : ''}
+    </div>`).join('') +
+    `<div class="p">${meta.isAdmin ? '<button data-act="mergeFrom">Об\'єднати з іншою…</button>' : ''}<button data-act="report">Поскаржитись…</button>${v.verdictReason ? `<span class="d">ШІ: ${esc(v.verdictReason)}</span>` : ''}</div>
+     <form class="p" data-report hidden>
+       <select name="reason" aria-label="Причина">${meta.reasons.map(r => `<option value="${esc(r.id)}">${esc(r.label)}</option>`).join('')}</select>
+       <input type="search" name="note" maxlength="500" placeholder="коментар, за бажанням"><button>Надіслати</button>
+     </form>`;
+  box.querySelectorAll('[data-split]').forEach(b => b.onclick = () => split(+b.dataset.split));
+  box.querySelector('[data-act=mergeFrom]')?.addEventListener('click', () => { mergeFrom = v; render(); window.scrollTo({ top: 0 }); });
+  const form = box.querySelector('[data-report]');
+  box.querySelector('[data-act=report]').onclick = () => { form.hidden = !form.hidden; };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const reason = form.reason.value;
+    try { await api('/api/report', { id: v.id, profile: state.profile, reason, note: form.note.value.trim() }); }
+    catch (err) { toast('Не вдалося: ' + err.message); return; }
+    if (reason === 'irrelevant' && !v.status) { v.status = 'hidden'; v.statusAt = new Date().toISOString(); render(); toast('Сховано як нерелевантну'); return; }
+    form.hidden = true;
+    toast('Дякую, скаргу надіслано');
+  };
+}
+
+let undoFn = null, toastTimer = null;
+function toast(text, undo) {
+  undoFn = undo;
+  document.getElementById('toastText').textContent = text;
+  document.getElementById('undo').hidden = !undo;
+  document.getElementById('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => document.getElementById('toast').hidden = true, 5000);
+}
+
+async function setStatus(v, status, quiet) {
+  const prev = v.status;
+  try { await api('/api/status', { id: v.id, status }); }
+  catch (e) { toast('Не вдалося: ' + e.message); return; }
+  v.status = status; v.statusAt = status ? new Date().toISOString() : null;
+  render();
+  if (!quiet) toast(status ? { applied: 'Відгукнувся', star: 'В обраних', hidden: 'Сховано' }[status] : 'Позначку знято',
+    () => setStatus(v, prev, true));
+}
+
+async function merge(from, into) {
+  try { await api('/api/merge', { from: from.id, into: into.id }); }
+  catch (e) { toast('Не вдалося: ' + e.message); return; }
+  mergeFrom = null;
+  toast('Об\'єднано');
+  await refresh();
+}
+
+async function split(postingId) {
+  try { await api('/api/split', { postingId }); }
+  catch (e) { toast('Не вдалося: ' + e.message); return; }
+  toast('Відокремлено — нова вакансія піде на оцінку ШІ');
+  await refresh();
+}
+
+function renderSourceOptions() {
+  const sel = document.getElementById('source');
+  const total = {}, visible = {};
+  for (const v of items) for (const s of new Set(v.postings.filter(p => p.active).map(p => p.source))) total[s] = (total[s] ?? 0) + 1;
+  for (const v of applyFilters({ ignoreSource: true })) for (const s of new Set(v.postings.filter(p => p.active).map(p => p.source))) visible[s] = (visible[s] ?? 0) + 1;
+  const srcs = Object.keys(total).sort((a, b) => (SRC_ORDER[a] ?? 9) - (SRC_ORDER[b] ?? 9));
+  if (state.source && !srcs.includes(state.source)) srcs.push(state.source);
+  sel.innerHTML = '<option value="">Усі сайти</option>' + srcs.map(s =>
+    `<option value="${esc(s)}">${esc(SRC_NAME[s] ?? s)} (${visible[s] ?? 0} з ${total[s] ?? 0})</option>`).join('');
+  sel.value = state.source;
+}
+
+function renderChips() {
+  const m = tagModes();
+  const tc = {}, rc = {};
+  for (const v of items) { for (const t of v.tags) tc[t] = (tc[t] ?? 0) + 1; for (const r of v.rubrics) rc[r] = (rc[r] ?? 0) + 1; }
+  const tagRow = document.getElementById('tagRow');
+  tagRow.innerHTML = '<span class="rowlabel">теги</span>' + meta.tags.filter(t => tc[t.id] || m[t.id]).map(t =>
+    `<button class="tchip k-${esc(t.kind)}${m[t.id] ? ' m-' + m[t.id] : ''}" data-tag="${esc(t.id)}">${m[t.id] === 'only' ? '✓ ' : m[t.id] === 'hide' ? '✕ ' : ''}${esc(t.label)}<small>${tc[t.id] ?? 0}</small></button>`).join('');
+  tagRow.hidden = !tagRow.querySelector('.tchip');
+  const sel = selRubrics();
+  const rubs = Object.entries(rc).sort((a, b) => b[1] - a[1]);
+  const rubRow = document.getElementById('rubRow');
+  rubRow.innerHTML = '<span class="rowlabel">рубрики</span>' + rubs.map(([r, n]) =>
+    `<button class="tchip${sel.includes(r) ? ' on' : ''}" data-rub="${esc(r)}">${esc(r)}<small>${n}</small></button>`).join('');
+  rubRow.hidden = rubs.length === 0;
+}
+
+document.querySelector('header').addEventListener('click', async e => {
+  const tab = e.target.closest('[data-p]');
+  if (tab) { state.profile = tab.dataset.p; mergeFrom = null; await loadProfile(); render(); return; }
+  const tc = e.target.closest('[data-tag]');
+  if (tc) {
+    const m = tagModes(), id = tc.dataset.tag;
+    const next = TAG_MODES[(TAG_MODES.indexOf(m[id] ?? '') + 1) % TAG_MODES.length];
+    if (next) m[id] = next; else delete m[id];
+    render(); return;
+  }
+  const rc = e.target.closest('[data-rub]');
+  if (rc) {
+    const cur = selRubrics(), r = rc.dataset.rub;
+    state.rubrics[state.profile] = cur.includes(r) ? cur.filter(x => x !== r) : [...cur, r];
+    render();
+  }
+});
+document.getElementById('layout').addEventListener('click', e => {
+  const b = e.target.closest('[data-l]');
+  if (b) { state.layout = b.dataset.l; render(); }
+});
+document.getElementById('mergeBanner').addEventListener('click', e => {
+  if (e.target.id === 'mergeCancel') { mergeFrom = null; render(); }
+});
+for (const id of FILTER_KEYS) {
+  const el = document.getElementById(id);
+  const isBox = el.type === 'checkbox';
+  el[isBox ? 'checked' : 'value'] = state[id];
+  el.addEventListener(isBox || el.tagName === 'SELECT' ? 'change' : 'input', () => {
+    state[id] = isBox ? el.checked : el.value.trim();
+    render();
+  });
+}
+document.getElementById('sort').value = state.sort;
+document.getElementById('sort').addEventListener('change', e => { state.sort = e.target.value; render(); });
+document.getElementById('reload').onclick = refresh;
+document.getElementById('others').addEventListener('change', async e => {
+  if (!e.target.value) return;
+  state.profile = e.target.value; mergeFrom = null; await loadProfile(); render();
+});
+// A link from the complaints list: /?p=ID&q=TITLE
+const urlQ = new URLSearchParams(location.search).get('q');
+if (urlQ) { Object.assign(state, { q: urlQ, view: 'all', verdict: 'all' }); for (const k of ['q', 'view', 'verdict']) document.getElementById(k).value = state[k]; }
+document.getElementById('undo').onclick = () => { document.getElementById('toast').hidden = true; undoFn?.(); };
+// Filters open on wide screens, folded on phones
+document.getElementById('filters').open = !matchMedia('(max-width: 760px)').matches;
+refresh();
+</script>
+</body>
+</html>

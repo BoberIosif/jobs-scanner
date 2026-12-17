@@ -1,0 +1,69 @@
+# Production compose.yaml (on the server: /opt/apps/jobs-scanner/compose.yaml).
+#   docker compose up -d --build     -> Postgres + review UI on 127.0.0.1:5177 (published by Caddy over HTTPS)
+#   docker compose run --rm -T scan  -> one scan run (cron calls it through scan.sh)
+#   ./jobs.sh pending | verdicts-import | report   -> the AI verdict exchange and the text report
+# ui and scan share one image; the folder is mounted at /data (profiles.json, tags.json, filter-rules.md, wwwroot/).
+# JOBS_DB_PASSWORD and UI_PUBLIC_URL come from .env (compose reads it for ${...}).
+x-db: &db-env
+  JOBS_DB: "Host=db;Database=jobs;Username=jobs;Password=${JOBS_DB_PASSWORD:?set JOBS_DB_PASSWORD in .env}"
+
+services:
+  ui:
+    build: .
+    image: jobs-scanner:latest
+    container_name: jobs-scanner-ui
+    restart: unless-stopped
+    # Same uid as the `deploy` user, so files the app writes stay editable without sudo
+    user: "1000:1000"
+    environment:
+      <<: *db-env
+      HOME: /tmp
+    ports:
+      - "127.0.0.1:5177:5177"
+    # UI_OWNER_KEY / UI_GUEST_KEY / UI_GUEST_PROFILES — link-key access (see UiAuth.cs)
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./:/data
+    depends_on:
+      db:
+        condition: service_healthy
+
+  scan:
+    image: jobs-scanner:latest
+    profiles: ["scan"]   # never started by `up`, only by `run`
+    user: "1000:1000"
+    environment:
+      <<: *db-env
+      HOME: /tmp
+      UI_PUBLIC_URL: ${UI_PUBLIC_URL:-}   # the UI address for links in the report, from .env
+    entrypoint: ["dotnet", "/app/JobsScanner.dll"]
+    command: []
+    volumes:
+      - ./:/data
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Vacancy store. No published port: reachable only from this compose network.
+  # The default network has no IPv6, which DOU needs (IPv4-only exception).
+  db:
+    image: postgres:17-alpine
+    container_name: jobs-scanner-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: jobs
+      POSTGRES_USER: jobs
+      POSTGRES_PASSWORD: ${JOBS_DB_PASSWORD:?set JOBS_DB_PASSWORD in .env}
+      TZ: Europe/Kyiv
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jobs -d jobs"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pgdata:

@@ -1,0 +1,60 @@
+# Local run: Postgres + review UI. The production setup (cron scans, Caddy, backups) is in server/.
+#   .env next to this file: UI_OWNER_KEY=<a long random string> (git-ignored, see README "Running locally")
+#   docker compose up -d --build          -> UI: open http://localhost:5177/?key=<UI_OWNER_KEY> once
+#                                            (then set a login and password on /profiles, if you like)
+#   docker compose run --rm scan          -> one scan of all enabled profiles (asks the job sites!)
+#   docker compose run --rm scan --report -> the text report
+# ui and scan share one image; this folder is mounted at /data (profiles.json, tags.json, filter-rules.md, wwwroot/).
+x-db: &db-env
+  JOBS_DB: "Host=db;Database=jobs;Username=jobs;Password=jobs"
+
+services:
+  ui:
+    build: .
+    image: jobs-scanner:local
+    environment:
+      <<: *db-env
+      # Set JOBS_UI_NO_SEARCH=1 (in the shell or .env) to keep the UI from asking the job sites
+      JOBS_UI_NO_SEARCH: ${JOBS_UI_NO_SEARCH:-}
+      # In a container the UI listens on all interfaces, so auth is on: the owner gets in with this
+      # link key once (see UiAuth.cs). Your own random value, never a default one.
+      UI_OWNER_KEY: ${UI_OWNER_KEY:?set UI_OWNER_KEY in .env (a long random string)}
+    ports:
+      - "127.0.0.1:5177:5177"   # this computer only
+    volumes:
+      - ./:/data
+    depends_on:
+      db:
+        condition: service_healthy
+
+  scan:
+    image: jobs-scanner:local
+    profiles: ["scan"]   # never started by `up`, only by `run`
+    environment:
+      <<: *db-env
+    entrypoint: ["dotnet", "/app/JobsScanner.dll"]
+    command: []
+    volumes:
+      - ./:/data
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: jobs
+      POSTGRES_USER: jobs
+      POSTGRES_PASSWORD: jobs
+    ports:
+      - "127.0.0.1:55433:5432"   # for psql / `dotnet run` from the host
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jobs -d jobs"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
